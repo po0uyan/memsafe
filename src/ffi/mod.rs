@@ -17,6 +17,8 @@ use libc::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_NONE, PROT_READ, PROT_WRITE};
 
 #[cfg(target_os = "linux")]
 use libc::c_void;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(windows)]
 mod win;
@@ -31,23 +33,44 @@ pub mod fault {
     use std::cell::Cell;
 
     thread_local! {
-        static NEXT_FAILURE: Cell<Option<Operation>> = const { Cell::new(None) };
+        static NEXT_FAILURE: Cell<Option<(Operation, Option<i32>)>> = const { Cell::new(None) };
+        #[cfg(target_os = "linux")]
+        static KERNEL: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
     }
 
     /// Make the next `operation` on this thread fail, once.
     pub fn fail_next(operation: Operation) {
-        NEXT_FAILURE.with(|next| next.set(Some(operation)));
+        NEXT_FAILURE.with(|next| next.set(Some((operation, None))));
+    }
+
+    /// Like [`fail_next`], with this OS error code (e.g. `EINVAL`).
+    pub fn fail_next_with(operation: Operation, errno: i32) {
+        NEXT_FAILURE.with(|next| next.set(Some((operation, Some(errno)))));
+    }
+
+    /// Pretend this thread runs on Linux `major.minor`.
+    #[cfg(target_os = "linux")]
+    pub fn pretend_kernel(major: u32, minor: u32) {
+        KERNEL.with(|kernel| kernel.set(Some((major, minor))));
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pretended_kernel() -> Option<(u32, u32)> {
+        KERNEL.with(Cell::get)
     }
 
     /// Fails once if a test asked for `operation` to fail. Runs before the OS call.
     pub(crate) fn check(operation: Operation) -> Result<(), MemoryError> {
-        NEXT_FAILURE.with(|next| {
-            if next.get() == Some(operation) {
+        NEXT_FAILURE.with(|next| match next.get() {
+            Some((target, errno)) if target == operation => {
                 next.set(None);
-                Err(MemoryError::from(std::io::Error::other("injected failure")).during(operation))
-            } else {
-                Ok(())
+                let err = match errno {
+                    Some(code) => std::io::Error::from_raw_os_error(code),
+                    None => std::io::Error::other("injected failure"),
+                };
+                Err(MemoryError::from(err).during(operation))
             }
+            _ => Ok(()),
         })
     }
 }
@@ -392,14 +415,16 @@ pub fn mem_unlock<T>(ptr: *mut T, len: usize) -> Result<(), MemoryError> {
     }
 }
 
-/// Leaves the range out of core dumps (`MADV_DONTDUMP`). FreeBSD uses `MAP_NOCORE`.
+/// Leaves the range out of core dumps (`MADV_DONTDUMP`, Linux 3.4+). FreeBSD uses `MAP_NOCORE`.
 #[cfg(target_os = "linux")]
 pub fn mem_no_dump<T>(ptr: *mut T, len: usize) -> Result<(), MemoryError> {
-    #[cfg(memsafe_fault_injection)]
-    fault::check(Operation::ExcludeFromCoreDumps)?;
+    optional(&DONT_DUMP_WORKED, (3, 4), || {
+        #[cfg(memsafe_fault_injection)]
+        fault::check(Operation::ExcludeFromCoreDumps)?;
 
-    unix::madvice(ptr as *mut c_void, len, libc::MADV_DONTDUMP)
-        .map_err(|e| e.during(Operation::ExcludeFromCoreDumps))
+        unix::madvice(ptr as *mut c_void, len, libc::MADV_DONTDUMP)
+    })
+    .map_err(|e| e.during(Operation::ExcludeFromCoreDumps))
 }
 
 /// Tells the kernel to zero this memory range in any forked child.
@@ -410,18 +435,102 @@ pub fn mem_no_dump<T>(ptr: *mut T, len: usize) -> Result<(), MemoryError> {
 /// `minherit(INHERIT_ZERO)` (FreeBSD).
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub fn mem_wipe_on_fork<T>(ptr: *mut T, len: usize) -> Result<(), MemoryError> {
-    #[cfg(memsafe_fault_injection)]
-    fault::check(Operation::WipeOnFork)?;
-
     #[cfg(target_os = "linux")]
     {
-        unix::madvice(ptr as *mut c_void, len, libc::MADV_WIPEONFORK)
-            .map_err(|e| e.during(Operation::WipeOnFork))
+        optional(&WIPE_ON_FORK_WORKED, (4, 14), || {
+            #[cfg(memsafe_fault_injection)]
+            fault::check(Operation::WipeOnFork)?;
+
+            unix::madvice(ptr as *mut c_void, len, libc::MADV_WIPEONFORK)
+        })
+        .map_err(|e| e.during(Operation::WipeOnFork))
     }
 
     #[cfg(target_os = "freebsd")]
     {
+        #[cfg(memsafe_fault_injection)]
+        fault::check(Operation::WipeOnFork)?;
+
         unix::minherit(ptr, len, libc::INHERIT_ZERO).map_err(|e| e.during(Operation::WipeOnFork))
+    }
+}
+
+/// Whether each optional protection has worked in this process yet.
+#[cfg(target_os = "linux")]
+static DONT_DUMP_WORKED: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "linux")]
+static WIPE_ON_FORK_WORKED: AtomicBool = AtomicBool::new(false);
+
+/// Applies a protection that older Linux kernels lack. Skips it only if the
+/// kernel says "unknown option" (`EINVAL`), is older than `since`, and the
+/// protection never worked in this process. Any other failure is returned.
+#[cfg(target_os = "linux")]
+fn optional(
+    worked: &AtomicBool,
+    since: (u32, u32),
+    apply: impl FnOnce() -> Result<(), MemoryError>,
+) -> Result<(), MemoryError> {
+    match apply() {
+        Ok(()) => {
+            worked.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+        Err(e)
+            if e.inner().raw_os_error() == Some(libc::EINVAL)
+                && !worked.load(Ordering::Relaxed)
+                && kernel_older_than(since) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether the running kernel is older than `since`. Unknown counts as newer.
+#[cfg(target_os = "linux")]
+fn kernel_older_than(since: (u32, u32)) -> bool {
+    #[cfg(memsafe_fault_injection)]
+    if let Some(version) = fault::pretended_kernel() {
+        return version < since;
+    }
+
+    // SAFETY: an all-zero `utsname` is valid; `uname` only writes into it.
+    let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
+    if unsafe { libc::uname(&mut uts) } != 0 {
+        return false;
+    }
+    // SAFETY: `uname` NUL-terminates `release`.
+    let release = unsafe { std::ffi::CStr::from_ptr(uts.release.as_ptr()) };
+    release
+        .to_str()
+        .ok()
+        .and_then(kernel_version)
+        .is_some_and(|version| version < since)
+}
+
+/// `"3.10.0-1160.el7.x86_64"` → `(3, 10)`.
+#[cfg(target_os = "linux")]
+fn kernel_version(release: &str) -> Option<(u32, u32)> {
+    let mut numbers = release.split(|c: char| !c.is_ascii_digit());
+    Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod kernel_version_tests {
+    use super::kernel_version;
+
+    #[test]
+    fn parses_major_and_minor() {
+        assert_eq!(kernel_version("3.10.0-1160.el7.x86_64"), Some((3, 10)));
+        assert_eq!(kernel_version("6.8.0-45-generic"), Some((6, 8)));
+        assert_eq!(kernel_version("4.4.0-19041-Microsoft"), Some((4, 4)));
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert_eq!(kernel_version(""), None);
+        assert_eq!(kernel_version("5"), None);
+        assert_eq!(kernel_version("linux"), None);
     }
 }
 
