@@ -117,3 +117,82 @@ fn memsafe_construction_fails_closed() {
         assert_eq!(err.operation(), Some(step), "{err}");
     }
 }
+
+/// Older Linux kernels lack some protections; memsafe skips only those.
+/// Each case runs in a fresh process, where nothing has worked yet, so the
+/// rule under test is the only thing that decides.
+#[cfg(target_os = "linux")]
+mod older_linux {
+    use memsafe::Secret;
+    use memsafe::error::Operation;
+    use memsafe::fault_injection::{fail_next_with, pretend_kernel};
+
+    /// Exit code for "behaved as expected". Not 0: a child that ran no test also exits 0.
+    const PASS: i32 = 42;
+
+    fn fails_at(step: Operation) -> bool {
+        Secret::<32>::new_with(|_| {})
+            .err()
+            .is_some_and(|e| e.operation() == Some(step))
+    }
+
+    fn case(name: &str) -> bool {
+        match name {
+            // Linux 3.10 lacks fork wiping: skip it, keep the rest.
+            "old kernel skips fork wiping" => {
+                pretend_kernel(3, 10);
+                fail_next_with(Operation::WipeOnFork, libc::EINVAL);
+                Secret::<32>::new_with(|b| b.fill(7))
+                    .is_ok_and(|mut s| s.read().is_ok_and(|v| v.iter().all(|&b| b == 7)))
+            }
+            // Linux 3.3 lacks dump exclusion.
+            "old kernel skips dump exclusion" => {
+                pretend_kernel(3, 3);
+                fail_next_with(Operation::ExcludeFromCoreDumps, libc::EINVAL);
+                Secret::<32>::new_with(|_| {}).is_ok()
+            }
+            // The kernel has it, so "unknown option" means something blocked it.
+            "new kernel never skips" => {
+                pretend_kernel(6, 8);
+                fail_next_with(Operation::WipeOnFork, libc::EINVAL);
+                fails_at(Operation::WipeOnFork)
+            }
+            // Only "unknown option" can mean missing; anything else is a refusal.
+            "real refusal never skips" => {
+                pretend_kernel(3, 10);
+                fail_next_with(Operation::WipeOnFork, libc::EPERM);
+                fails_at(Operation::WipeOnFork)
+            }
+            // Once it has worked, the kernel has it.
+            "worked once means required" => {
+                let worked = Secret::<32>::new_with(|_| {}).is_ok();
+                pretend_kernel(3, 10);
+                fail_next_with(Operation::WipeOnFork, libc::EINVAL);
+                worked && fails_at(Operation::WipeOnFork)
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn each_rule_in_a_fresh_process() {
+        if let Ok(name) = std::env::var("MEMSAFE_OLDER_LINUX_CASE") {
+            std::process::exit(if case(&name) { PASS } else { 1 });
+        }
+
+        for name in [
+            "old kernel skips fork wiping",
+            "old kernel skips dump exclusion",
+            "new kernel never skips",
+            "real refusal never skips",
+            "worked once means required",
+        ] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["older_linux::each_rule_in_a_fresh_process", "--exact"])
+                .env("MEMSAFE_OLDER_LINUX_CASE", name)
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(PASS), "case failed: {name}");
+        }
+    }
+}

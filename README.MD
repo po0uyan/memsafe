@@ -74,7 +74,7 @@ Read this before relying on it.
 - **Anyone with your privileges or more.** A debugger, `ptrace`, or root can read the page.
 - **Hibernation.** The suspend image contains all of RAM, locked pages included. Use full-disk
   or encrypted swap.
-- **`fork()` outside Linux and FreeBSD.** The child gets a copy. Create secrets after forking.
+- **`fork()` on macOS or Linux before 4.14.** The child gets a copy. Create secrets after forking.
 - **Side channels** (timing, speculation, power) and copies left in CPU registers.
 - **Physical attacks** such as cold boot, DMA, or RowHammer.
 - **Reads on Windows.** Windows can only make the page read-only, so stray reads still work
@@ -171,8 +171,15 @@ across x86_64, aarch64, ARM, i686, RISC-V, and PowerPC. FreeBSD 14 and 15 run in
 VMs. The right backend (`libc` or `winapi`) is picked automatically; there are no backend
 features to choose.
 
-Core-dump exclusion and fork wiping work on Linux 4.14 or later and FreeBSD 12.0 or later. On
-older kernels creating a secret fails, because memsafe won't run without fork wiping there.
+| Protection | Linux | FreeBSD | macOS | Windows |
+|---|---|---|---|---|
+| Locked in RAM | ✓ | ✓ | ✓ | ✓ |
+| Sealed between uses | ✓ | ✓ | ✓ | writes only |
+| Kept out of core dumps | 3.4+ | ✓ | — | — |
+| Zeroed in forked children | 4.14+ | ✓ | — | no fork |
+| Zeroed before use, wiped on drop | ✓ | ✓ | ✓ | ✓ |
+
+On an older Linux kernel, memsafe skips only the protection the kernel lacks and keeps the rest.
 
 ## When a secret can't be created
 
