@@ -51,7 +51,8 @@ $ cargo run --example attack_demo
 ```
 
 **On Unix, a sealed secret can't be read, not even by your own process.** Real output from
-Linux ([source](examples/attack_demo.rs)); macOS skips the kernel-flag rows.
+Linux ([source](examples/attack_demo.rs)); macOS skips the kernel-flag rows. On some FreeBSD
+setups the crash is SIGBUS instead of SIGSEGV.
 
 ## 🛡️ What it does
 
@@ -76,8 +77,11 @@ Every secret is:
 - **locked in RAM** (`mlock`), so it never goes to swap;
 - **sealed between uses** (`PROT_NONE` on Unix), so even a stray pointer in your own process
   crashes instead of reading it;
-- **left out of core dumps** and **zeroed in forked children** (Linux only);
+- **left out of core dumps** and **zeroed in forked children** (Linux, FreeBSD);
 - **wiped on drop** with volatile writes the compiler can't optimize away.
+
+If memsafe can't apply one of these on your platform, you get an error, never a weaker secret.
+See [When a secret can't be created](#when-a-secret-cant-be-created).
 
 You never write `unsafe`. Formatting a `Secret` with `{:?}` doesn't compile, so it can't slip
 into a log line.
@@ -89,7 +93,7 @@ Read this before relying on it.
 - **Anyone with your privileges or more.** A debugger, `ptrace`, or root can read the page.
 - **Hibernation.** The suspend image contains all of RAM, locked pages included. Use full-disk
   or encrypted swap.
-- **`fork()` outside Linux.** The child gets a copy. Create secrets after forking.
+- **`fork()` outside Linux and FreeBSD.** The child gets a copy. Create secrets after forking.
 - **Side channels** (timing, speculation, power) and copies left in CPU registers.
 - **Physical attacks** such as cold boot, DMA, or RowHammer.
 - **Reads on Windows.** Windows can only make the page read-only, so stray reads still work
@@ -118,9 +122,9 @@ let secret = Secret::<64>::from_bytes(b"my-api-key".to_vec()).unwrap();
 let secret: Secret<64> = String::from("my-api-key").try_into().unwrap();
 ```
 
-If that fails (input too long, or the OS lock limit is reached), you get the original back with
-the error instead of losing it. (If the copy succeeded but sealing the page then failed, which
-is rare, it comes back already zeroed.)
+If that fails (input too long, or the OS lock limit is reached), you get the original back
+untouched, with the error, instead of losing it. It's only zeroed once the secret is fully
+protected.
 
 ```rust
 match Secret::<4>::try_from(String::from("way-too-long")) {
@@ -160,9 +164,10 @@ let secret = secret.read_only().unwrap();        // read-only
 
 ## Cost
 
-Creating a secret takes three syscalls, or five on Linux. Every `read()` or `write()` takes two more, to
-unseal and reseal. From the [criterion benches](benches/memsafe_bench.rs) on Apple Silicon
-(`cargo bench` to run them yourself):
+Creating a secret takes three syscalls, four on FreeBSD, or five on Linux. Every `read()` or
+`write()` takes two more, to unseal and reseal. From the
+[criterion benches](benches/memsafe_bench.rs) on Apple Silicon (`cargo bench` to run them
+yourself):
 
 | Operation | memsafe | `Vec<u8>` |
 |---|---|---|
@@ -180,22 +185,50 @@ recent kernels and 64 KiB on older ones, so check `ulimit -l` if you need many s
 
 ## 💻 Platforms
 
-🐧 Linux · 🍎 macOS · 🪟 Windows · ⚙️ other Unixes, tested in CI on 10 targets across x86_64, aarch64,
-ARM, i686, RISC-V, and PowerPC. The right backend (`libc` or `winapi`) is picked automatically;
-there are no backend features to choose.
+🐧 Linux · 🍎 macOS · 🪟 Windows · 😈 FreeBSD · ⚙️ other Unixes, tested in CI on 11 targets
+across x86_64, aarch64, ARM, i686, RISC-V, and PowerPC. FreeBSD 14 and 15 run in real FreeBSD
+VMs. The right backend (`libc` or `winapi`) is picked automatically; there are no backend
+features to choose.
 
-Core-dump exclusion and fork wiping are Linux-only for now.
+Core-dump exclusion and fork wiping work on Linux 4.14 or later and FreeBSD 12.0 or later. On
+older kernels creating a secret fails, because memsafe won't run without fork wiping there.
+
+## When a secret can't be created
+
+memsafe fails closed. If it can't apply a protection it promises on your platform, you get an
+error, not a secret, and nothing is left behind. If the failure comes before your `new_with`
+closure, the closure never runs. If sealing the page fails after it, the page is wiped. Either
+way the page is released, and `from_bytes` gives you your source back untouched. There's no
+fallback to weaker memory and no setting that turns one on. If your program can do without a
+protection, that's its decision to make, by handling the error.
+
+`err.operation()` says which step failed. The usual one is `Operation::Lock`: the OS refused to
+lock more memory for this process. Each secret locks at least one page, so with 4 KiB pages a
+64 KiB limit fits 16 secrets.
+
+| OS | What limits locking |
+|---|---|
+| Linux | The per-process limit (`ulimit -l`). Raise it with `LimitMEMLOCK=` in systemd or `--ulimit memlock=` in Docker, or grant `CAP_IPC_LOCK`. |
+| FreeBSD | The per-process limit and the system-wide `vm.max_user_wired`. With `security.bsd.unprivileged_mlock=0`, only root may lock. Jails also need `allow.mlock`. |
+| Windows | The process's minimum working set. Raise it with `SetProcessWorkingSetSize`. |
 
 ## How it works
 
 1. Allocate a private page with `mmap` (`VirtualAlloc` on Windows) and lock it with `mlock`
-   (`VirtualLock`). On Linux, also mark it `MADV_DONTDUMP` and `MADV_WIPEONFORK`.
-2. Run your `new_with` closure on a buffer inside that page.
-3. Seal the page with `mprotect` (`VirtualProtect`). Each `read()` or `write()` guard unseals it
+   (`VirtualLock`). On Linux, also mark it `MADV_DONTDUMP` and `MADV_WIPEONFORK`; on FreeBSD,
+   map it with `MAP_NOCORE` and mark it `minherit(INHERIT_ZERO)`.
+2. Zero the page. The OS should already hand it over zeroed, but kernels have shipped bugs
+   that return a "fresh" page still holding old bytes (FreeBSD EN-26:03 and EN-26:05), so
+   memsafe doesn't rely on it. CI proves this by rerunning the whole suite with every fresh
+   page filled with junk first (`RUSTFLAGS="--cfg memsafe_dirty_pages" cargo test`).
+3. Run your `new_with` closure on a buffer inside that page.
+4. Seal the page with `mprotect` (`VirtualProtect`). Each `read()` or `write()` guard unseals it
    and reseals it when dropped.
-4. On drop, zero every byte with `write_volatile` and a compiler fence, then unlock and unmap.
+5. On drop, zero every byte with `write_volatile` and a compiler fence, then unlock and unmap.
 
-If setup fails or your closure panics, the page is wiped and released the same way.
+If setup fails or your closure panics, the page is wiped and released the same way. CI checks
+this for every step by making each one fail on purpose
+(`RUSTFLAGS="--cfg memsafe_fault_injection" cargo test`).
 
 ## 🆚 Others vs memsafe
 
@@ -207,7 +240,7 @@ pointers.
 |---|---|---|---|
 | Wiped on drop | ✅ | on manual `free()` | ✅ |
 | Kept out of swap | | ✅ | ✅ |
-| Excluded from core dumps | | Linux, FreeBSD | Linux |
+| Excluded from core dumps | | Linux, FreeBSD | Linux, FreeBSD |
 | Sealed between uses | | manual `mprotect` calls | ✅ automatic |
 | Guard pages and canary | | ✅ | planned |
 | Safe API, no `unsafe` | ✅ | | ✅ |
@@ -222,10 +255,11 @@ right away) are next on the roadmap.
 
 ## Roadmap
 
-- Fork protection on the BSDs (`minherit(INHERIT_ZERO)`)
+- Fork protection on OpenBSD and NetBSD (`minherit(INHERIT_ZERO)`)
 - A closure-based access API, so the page is always resealed when the closure returns
-- Guard pages around each secret, so overruns crash immediately
-- Excluding secrets from core dumps on FreeBSD (`MADV_NOCORE`) and Windows crash dumps
+- Guard pages around each secret, so overruns crash immediately (FreeBSD can build them with
+  `MAP_GUARD`)
+- Excluding secrets from Windows crash dumps
 - Encrypting the page while it's sealed
 
 See the [milestones](https://github.com/po0uyan/memsafe/milestones) for progress.
