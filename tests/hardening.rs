@@ -140,6 +140,10 @@ fn assert_aborted(status: std::process::ExitStatus) {
 /// If a guard cannot re-seal the page on drop, the process must abort.
 /// Before, `low_priv().unwrap()` panicked, which a caller could catch and
 /// carry on with the secret still readable.
+#[cfg_attr(
+    target_os = "freebsd",
+    ignore = "FreeBSD's mprotect succeeds on unmapped ranges, so a failed re-seal cannot be forced"
+)]
 #[test]
 fn failed_reseal_aborts_instead_of_panicking() {
     if std::env::var_os("MEMSAFE_RESEAL_CHILD").is_some() {
@@ -173,6 +177,10 @@ fn failed_reseal_aborts_instead_of_panicking() {
 /// The child's stderr is a pipe whose read end the parent closes at once.
 /// `--nocapture` makes the test harness write `eprintln!` output to the real
 /// stderr instead of its capture buffer, as it would in a normal program.
+#[cfg_attr(
+    target_os = "freebsd",
+    ignore = "FreeBSD's mprotect succeeds on unmapped ranges, so a failed re-seal cannot be forced"
+)]
 #[test]
 fn failed_reseal_aborts_even_when_stderr_is_a_closed_pipe() {
     if std::env::var_os("MEMSAFE_RESEAL_EPIPE_CHILD").is_some() {
