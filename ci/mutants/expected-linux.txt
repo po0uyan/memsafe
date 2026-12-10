@@ -17,3 +17,11 @@ src/ffi/win.rs: replace == with != in virtual_unlock
 # Linux ignores the fd of an anonymous mapping, so -1 -> 1 changes nothing.
 # (macOS rejects that fd, and catches this mutant.)
 src/ffi/mod.rs: delete - in mem_alloc
+
+# alloc_alignment's `page > 0` guard only matters if sysconf(_SC_PAGESIZE)
+# fails, which it never does. Every mutant of it returns 4096 instead, which
+# is the real page size on 4 KiB hosts, and 16 KiB-aligned memory is also
+# 4 KiB-aligned on 16 KiB hosts, so no test can tell.
+src/ffi/mod.rs: replace > with < in alloc_alignment
+src/ffi/mod.rs: replace > with == in alloc_alignment
+src/ffi/mod.rs: replace > with >= in alloc_alignment

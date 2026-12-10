@@ -34,8 +34,13 @@ src/type_state.rs: replace MemSafe<T, ReadWrite>::no_access -> Result<MemSafe<T,
 src/mem_safe.rs: replace <impl Drop for MemSafeRead<'_, T>>::drop with ()
 
 # These run right before the reservation is released, which also drops the
-# lock: skipping VirtualUnlock changes nothing, and the results of
-# VirtualUnlock and VirtualFree are ignored on that path.
-src/ffi/win.rs: replace == with != in virtual_free
+# lock: skipping VirtualUnlock changes nothing, and its result is ignored on
+# that path.
 src/ffi/win.rs: replace == with != in virtual_unlock
 src/ffi/win.rs: replace virtual_unlock -> Result<(), MemoryError> with Ok(())
+
+# alloc_alignment's `page > 0` guard is in its cfg(unix) branch, which does
+# not build on Windows.
+src/ffi/mod.rs: replace > with < in alloc_alignment
+src/ffi/mod.rs: replace > with == in alloc_alignment
+src/ffi/mod.rs: replace > with >= in alloc_alignment
