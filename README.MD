@@ -61,8 +61,6 @@ Every secret is:
 You never write `unsafe`. Formatting a `Secret` with `{:?}` doesn't compile, so it can't slip
 into a log line.
 
-It's used in [spg](https://github.com/po0uyan/rust-secure-pass-gen), a password generator.
-
 ## ⚠️ What it does not protect against
 
 Read this before relying on it.
@@ -166,6 +164,28 @@ ARM, i686, RISC-V, and PowerPC. The right backend (`libc` or `winapi`) is picked
 there are no backend features to choose.
 
 Core-dump exclusion and fork wiping are Linux-only for now.
+
+## 🤝 Used by
+
+memsafe holds secrets in these projects. Each entry names what it protects.
+
+| Project | What memsafe protects |
+|---|---|
+| [Redox OS `pkgar`](https://github.com/redox-os/pkgar) | The passphrase that unlocks a package-signing key (`pkgar-keys`). Redox's [installer](https://github.com/redox-os/installer), [pkgutils](https://github.com/redox-os/pkgutils) and [redoxer](https://github.com/redox-os/redoxer) get memsafe through it. |
+| [oxcrypt](https://github.com/agucova/oxcrypt) | Vault keys and passwords in a Cryptomator client. |
+| [Miaominal](https://github.com/cppakko/Miaominal) | Credentials in an SSH workspace. |
+| [Smile2Unlock](https://github.com/Smile2Unlock/Smile2Unlock_v2) | The secret buffer in its Windows credential provider (a vendored copy). |
+| [spg](https://github.com/po0uyan/rust-secure-pass-gen) | The passwords it generates. |
+| [shimpz-cli](https://github.com/TheShimpz/shimpz-cli) | Secrets stored by its command-line tool. |
+| [akasha](https://github.com/delta-me13/akasha) | The unlock passphrase of its secret store. |
+| [pk-manager](https://github.com/mortezashojaei/pk-manager) | Private keys. |
+| [secret-env](https://github.com/mortezashojaei/secret-env) | Environment variables read straight into a `Secret`. |
+
+Also see the full [dependents list](https://github.com/po0uyan/memsafe/network/dependents) and
+[reverse dependencies on crates.io](https://crates.io/crates/memsafe/reverse_dependencies).
+
+Using memsafe? [Open a pull request](https://github.com/po0uyan/memsafe/pulls) to add your
+project to this table.
 
 ## How it works
 
