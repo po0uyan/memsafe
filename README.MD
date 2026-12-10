@@ -165,7 +165,7 @@ there are no backend features to choose.
 
 Core-dump exclusion and fork wiping are Linux-only for now.
 
-## 🤝 Used by
+## 🤝 Trusted by
 
 memsafe holds secrets in these projects. Each entry names what it protects.
 
