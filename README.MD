@@ -12,6 +12,27 @@ Keep secrets in memory that is locked, sealed, and wiped when you're done.
 
 </div>
 
+## 🤝 Trusted by
+
+Real projects use memsafe to hold their secrets:
+
+| Project | Secret it protects |
+|---|---|
+| [Redox OS `pkgar`](https://github.com/redox-os/pkgar) | Package-signing key passphrase. Redox's [installer](https://github.com/redox-os/installer), [pkgutils](https://github.com/redox-os/pkgutils) and [redoxer](https://github.com/redox-os/redoxer) use it through `pkgar`. |
+| [Miaominal](https://github.com/cppakko/Miaominal) | Credentials in an SSH workspace |
+| [spg](https://github.com/po0uyan/rust-secure-pass-gen) | Generated passwords |
+| [oxcrypt](https://github.com/agucova/oxcrypt) | Vault keys and passwords in a Cryptomator client |
+| [Smile2Unlock](https://github.com/Smile2Unlock/Smile2Unlock_v2) | Secret buffer in a Windows credential provider |
+| [pk-manager](https://github.com/mortezashojaei/pk-manager) | Private keys |
+| [shimpz-cli](https://github.com/TheShimpz/shimpz-cli) | Secrets stored by the CLI |
+| [akasha](https://github.com/delta-me13/akasha) | Unlock passphrase of its secret store |
+| [secret-env](https://github.com/mortezashojaei/secret-env) | Environment variables read straight into a `Secret` |
+
+See [all dependents](https://github.com/po0uyan/memsafe/network/dependents) and
+[crates.io reverse dependencies](https://crates.io/crates/memsafe/reverse_dependencies).
+Using memsafe? [Open a pull request](https://github.com/po0uyan/memsafe/pulls) to add your
+project.
+
 ## 🕵️ Try to steal it
 
 ```text
@@ -60,8 +81,6 @@ Every secret is:
 
 You never write `unsafe`. Formatting a `Secret` with `{:?}` doesn't compile, so it can't slip
 into a log line.
-
-It's used in [spg](https://github.com/po0uyan/rust-secure-pass-gen), a password generator.
 
 ## ⚠️ What it does not protect against
 
