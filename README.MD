@@ -19,13 +19,13 @@ Real projects use memsafe to hold their secrets:
 | Project | Secret it protects |
 |---|---|
 | [Redox OS `pkgar`](https://github.com/redox-os/pkgar) | Package-signing key passphrase. Redox's [installer](https://github.com/redox-os/installer), [pkgutils](https://github.com/redox-os/pkgutils) and [redoxer](https://github.com/redox-os/redoxer) use it through `pkgar`. |
-| [oxcrypt](https://github.com/agucova/oxcrypt) | Vault keys and passwords in a Cryptomator client |
 | [Miaominal](https://github.com/cppakko/Miaominal) | Credentials in an SSH workspace |
-| [Smile2Unlock](https://github.com/Smile2Unlock/Smile2Unlock_v2) | Secret buffer in a Windows credential provider |
 | [spg](https://github.com/po0uyan/rust-secure-pass-gen) | Generated passwords |
+| [oxcrypt](https://github.com/agucova/oxcrypt) | Vault keys and passwords in a Cryptomator client |
+| [Smile2Unlock](https://github.com/Smile2Unlock/Smile2Unlock_v2) | Secret buffer in a Windows credential provider |
+| [pk-manager](https://github.com/mortezashojaei/pk-manager) | Private keys |
 | [shimpz-cli](https://github.com/TheShimpz/shimpz-cli) | Secrets stored by the CLI |
 | [akasha](https://github.com/delta-me13/akasha) | Unlock passphrase of its secret store |
-| [pk-manager](https://github.com/mortezashojaei/pk-manager) | Private keys |
 | [secret-env](https://github.com/mortezashojaei/secret-env) | Environment variables read straight into a `Secret` |
 
 See [all dependents](https://github.com/po0uyan/memsafe/network/dependents) and
