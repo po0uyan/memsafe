@@ -19,6 +19,7 @@ Real projects use memsafe to hold their secrets:
 | Project | Secret it protects |
 |---|---|
 | [Redox OS `pkgar`](https://github.com/redox-os/pkgar) | Package-signing key passphrase. Redox's [installer](https://github.com/redox-os/installer), [pkgutils](https://github.com/redox-os/pkgutils) and [redoxer](https://github.com/redox-os/redoxer) use it through `pkgar`. |
+| [Rowel](https://github.com/fwdai/rowel) | Vault keys in a local-first secrets manager |
 | [Miaominal](https://github.com/cppakko/Miaominal) | Credentials in an SSH workspace |
 | [spg](https://github.com/po0uyan/rust-secure-pass-gen) | Generated passwords |
 | [oxcrypt](https://github.com/agucova/oxcrypt) | Vault keys and passwords in a Cryptomator client |
