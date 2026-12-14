@@ -64,10 +64,10 @@ pub struct Secret<const N: usize> {
 impl<const N: usize> Secret<N> {
     /// Allocate an `N`-byte secret in protected memory and fill it in place.
     ///
-    /// The page is locked, dump-excluded (Linux), and OS-zeroed **before**
-    /// `init` runs. `init` writes the secret through a `&mut [u8; N]` that
-    /// points directly into the protected region — the secret never visits
-    /// a stack temporary or the regular heap.
+    /// The page is locked, dump-excluded (Linux, FreeBSD), and zeroed
+    /// **before** `init` runs. `init` writes the secret through a
+    /// `&mut [u8; N]` that points directly into the protected region — the
+    /// secret never visits a stack temporary or the regular heap.
     ///
     /// This is the most secure constructor: there is no "before" state in
     /// which the bytes existed in unprotected memory.
@@ -75,6 +75,12 @@ impl<const N: usize> Secret<N> {
     /// If `init` panics, the construction guard volatile-zeroes the page,
     /// unlocks it, and unmaps it before the panic propagates; no partially
     /// written secret remains in memory.
+    ///
+    /// # Errors
+    ///
+    /// Fails closed: if a protection can't be applied, no secret is returned
+    /// and [`MemoryError::operation`] names the step. Usually
+    /// [`Operation::Lock`](crate::error::Operation::Lock): the OS refused to lock more memory.
     pub fn new_with<F>(init: F) -> Result<Self, MemoryError>
     where
         F: FnOnce(&mut [u8; N]),
@@ -84,12 +90,11 @@ impl<const N: usize> Secret<N> {
         })
     }
 
-    /// Encapsulate an owned byte source into a new secret, volatile-zeroing
-    /// the source after the copy.
+    /// Encapsulate an owned byte source into a new secret, then
+    /// volatile-zero the source.
     ///
-    /// On error the source is returned alongside the failure reason:
-    /// - On length mismatch (`source.len() > N`): source is returned untouched.
-    /// - On memory-protection failure: source has already been zeroed.
+    /// All or nothing: on success the source is zeroed; on any error it is
+    /// returned untouched, so you can retry or wipe it.
     ///
     /// Only the bytes exposed by [`AsMut::as_mut`] are zeroized; unused
     /// capacity in a `Vec` or `String` is not visited. Call `shrink_to_fit`
@@ -158,11 +163,9 @@ impl<const N: usize> TryFrom<String> for Secret<N> {
     /// On error the original `String` is returned alongside the reason.
     fn try_from(s: String) -> Result<Self, Self::Error> {
         Self::from_bytes(s.into_bytes()).map_err(|(v, e)| {
-            // Both paths produce valid UTF-8: the size-error case never
-            // mutated the bytes, and the memory-error case zeroed them
-            // (NUL is valid UTF-8).
+            // On error `from_bytes` returns the original bytes, so this is valid UTF-8.
             (
-                String::from_utf8(v).expect("zeroed or original UTF-8 bytes"),
+                String::from_utf8(v).expect("from_bytes returns the original bytes on error"),
                 e,
             )
         })

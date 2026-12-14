@@ -4,7 +4,9 @@ use std::ops::{Deref, DerefMut};
 use crate::ffi::mem_noaccess;
 
 #[cfg(target_os = "linux")]
-use crate::ffi::{mem_no_dump, mem_wipe_on_fork};
+use crate::ffi::mem_no_dump;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use crate::ffi::mem_wipe_on_fork;
 
 use crate::{
     MemoryError,
@@ -169,7 +171,7 @@ impl<T> Cell<T> {
 
         #[cfg(target_os = "linux")]
         mem_no_dump(ptr, len)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         mem_wipe_on_fork(ptr, len)?;
 
         // Copy `value`'s bytes into the protected page, `forget` it, then
@@ -234,10 +236,10 @@ impl<T> Cell<T> {
 impl<const N: usize> Cell<[u8; N]> {
     /// Allocate a protected `N`-byte page and let `init` fill it in place.
     ///
-    /// The page is allocated, `mlock`'d, marked `MADV_DONTDUMP` (Linux), and
-    /// OS-zeroed (`mmap MAP_ANONYMOUS` / `VirtualAlloc MEM_COMMIT`) **before**
-    /// `init` runs. `init` writes the secret through `&mut [u8; N]` directly
-    /// into the protected region — no stack temporary, no allocator detour.
+    /// The page is allocated, `mlock`'d, excluded from core dumps (Linux,
+    /// FreeBSD), and zeroed **before** `init` runs. `init` writes the secret
+    /// through `&mut [u8; N]` directly into the protected region — no stack
+    /// temporary, no allocator detour.
     /// After `init` returns, the page is transitioned to its lowest-privilege
     /// state (`PROT_NONE` on Unix, `PAGE_READONLY` on Windows).
     ///
@@ -265,8 +267,12 @@ impl<const N: usize> Cell<[u8; N]> {
 
         #[cfg(target_os = "linux")]
         mem_no_dump(ptr, len)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         mem_wipe_on_fork(ptr, len)?;
+
+        // Don't trust the kernel to zero new pages (FreeBSD EN-26:03).
+        // SAFETY: fresh, writable allocation of `len` bytes; cast so the count is bytes.
+        unsafe { std::ptr::write_bytes(ptr.cast::<u8>(), 0, len) };
 
         // Mark `Written` *before* invoking `init`: the closure may write
         // partial secret bytes and then panic. `[u8; N]` has trivial
@@ -285,12 +291,11 @@ impl<const N: usize> Cell<[u8; N]> {
         })
     }
 
-    /// Encapsulate an owned byte source into a fresh protected page,
-    /// volatile-zeroing the source after the copy.
+    /// Encapsulate an owned byte source into a fresh protected page, then
+    /// volatile-zero the source.
     ///
-    /// On error the source is returned alongside the failure reason:
-    /// - On length mismatch (`source.len() > N`): source is returned untouched.
-    /// - On memory-protection failure: source has already been zeroed.
+    /// All or nothing: on success the source is zeroed; on any error it is
+    /// returned untouched, with the reason.
     pub fn from_bytes<T: AsMut<[u8]>>(mut bytes: T) -> Result<Self, (T, MemoryError)> {
         // `AsMut` is safe, so a later call may return a different slice.
         // Validate, copy, and wipe this one borrow.
@@ -303,13 +308,19 @@ impl<const N: usize> Cell<[u8; N]> {
             )))
         } else {
             Self::new_with(|page| {
+                // SAFETY: `len <= N`; `page` is fresh, so it can't overlap `slice`.
                 unsafe {
                     std::ptr::copy_nonoverlapping(slice.as_ptr(), page.as_mut_ptr(), len);
                 }
-                secure_zero(slice);
             })
         };
-        cell.map_err(|e| (bytes, e))
+        match cell {
+            Ok(cell) => {
+                secure_zero(slice);
+                Ok(cell)
+            }
+            Err(e) => Err((bytes, e)),
+        }
     }
 }
 
