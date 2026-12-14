@@ -328,3 +328,14 @@ fn memory_error_source_chain_exposes_inner_io_error() {
         .expect("source should downcast to io::Error");
     assert_eq!(io_err.kind(), std::io::ErrorKind::InvalidInput);
 }
+
+#[test]
+fn memory_error_is_exported_at_crate_root() {
+    fn reserve() -> Result<Secret<32>, memsafe::MemoryError> {
+        Secret::new_with(|_| {})
+    }
+    assert!(reserve().is_ok());
+
+    // Same type as `memsafe::error::MemoryError`, not a copy.
+    let _: fn(memsafe::MemoryError) -> memsafe::error::MemoryError = |e| e;
+}
