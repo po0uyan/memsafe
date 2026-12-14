@@ -329,16 +329,13 @@ fn memory_error_source_chain_exposes_inner_io_error() {
     assert_eq!(io_err.kind(), std::io::ErrorKind::InvalidInput);
 }
 
-// The error every fallible constructor returns is nameable at the crate root,
-// beside the types that return it, so a caller can spell it in a signature.
 #[test]
-fn memory_error_is_nameable_at_the_crate_root() {
+fn memory_error_is_exported_at_crate_root() {
     fn reserve() -> Result<Secret<32>, memsafe::MemoryError> {
         Secret::new_with(|_| {})
     }
     assert!(reserve().is_ok());
 
-    // The same type as the one in `memsafe::error`, not a second one.
-    let same: fn(memsafe::MemoryError) -> memsafe::error::MemoryError = |error| error;
-    let _ = same;
+    // Same type as `memsafe::error::MemoryError`, not a copy.
+    let _: fn(memsafe::MemoryError) -> memsafe::error::MemoryError = |e| e;
 }
