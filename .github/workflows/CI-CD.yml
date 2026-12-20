@@ -198,9 +198,69 @@ jobs:
       - name: Run Miri (type-state)
         run: cargo miri test --no-default-features --features type-state --test miri --test type_state
 
+  # Whole suite with simulated OS faults (dirty pages, failing steps). See Cargo.toml.
+  simulated-os-faults:
+    name: simulated OS faults (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      RUSTFLAGS: --cfg memsafe_dirty_pages --cfg memsafe_fault_injection
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Test with simulated OS faults
+        # bash: pwsh would hide a failing first command.
+        shell: bash
+        run: |
+          cargo test --verbose
+          cargo test --verbose --release
+          cargo test --verbose --no-default-features --features type-state
+
+  # FreeBSD has no hosted runner, so the tests run inside a FreeBSD VM on an
+  # Ubuntu runner. This is a real FreeBSD kernel (not qemu user-mode), so the
+  # kernel-level security tests (sealed-page faults, VM map flags) all run.
+  # One release per supported major version.
+  test-freebsd:
+    name: test (x86_64-unknown-freebsd ${{ matrix.release }})
+    runs-on: ubuntu-latest
+    # Don't let a stuck VM block the release.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["14.5", "15.1"]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build and Test (FreeBSD VM)
+        # Pinned: third-party code that gates the release.
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        with:
+          release: ${{ matrix.release }}
+          prepare: |
+            pkg install -y curl
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy
+          run: |
+            . "$HOME/.cargo/env"
+            freebsd-version -ku
+            sysctl security.bsd.unprivileged_mlock vm.max_user_wired
+            rustc --version
+            cargo clippy --all-targets
+            cargo clippy --all-targets --no-default-features --features type-state
+            cargo test --verbose
+            cargo test --verbose --release
+            cargo test --verbose --no-default-features --features type-state
+            RUSTFLAGS="--cfg memsafe_dirty_pages --cfg memsafe_fault_injection" cargo test --verbose --target-dir target/sim
+
   release:
     name: Release on successful tests and merge
-    needs: [test, miri]
+    needs: [test, miri, test-freebsd, simulated-os-faults]
     if: github.event_name == 'push'  # Runs only when merged into main
     runs-on: ubuntu-latest
     # Merging several PRs in quick succession starts one release job per
