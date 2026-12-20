@@ -16,9 +16,13 @@ on:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    # `release` waits on this job, so a hung build or test must not hold it
+    # up for the 6-hour default. The slowest leg (Linux cross via QEMU) takes
+    # under 3 minutes. Time spent waiting for a runner does not count here.
+    timeout-minutes: 20
     strategy:
       matrix:
-        os: [ ubuntu-latest, macos-latest, windows-latest ]
+        os: [ ubuntu-latest, macos-15, windows-latest ]
         arch: [ x86_64, aarch64, i686, armv7, ppc64le, riscv64 ]
         exclude:
           # Exclude Windows on non-x86 architectures
@@ -31,13 +35,13 @@ jobs:
           - os: windows-latest
             arch: riscv64
           # Exclude macOS on 32-bit and non-Apple architectures
-          - os: macos-latest
+          - os: macos-15
             arch: i686
-          - os: macos-latest
+          - os: macos-15
             arch: armv7
-          - os: macos-latest
+          - os: macos-15
             arch: ppc64le
-          - os: macos-latest
+          - os: macos-15
             arch: riscv64
 
         include:
@@ -45,7 +49,7 @@ jobs:
           - os: ubuntu-latest
             arch: x86_64
             target: x86_64-unknown-linux-gnu
-          - os: macos-latest
+          - os: macos-15
             arch: x86_64
             target: x86_64-apple-darwin
           - os: windows-latest
@@ -56,7 +60,7 @@ jobs:
           - os: ubuntu-latest
             arch: aarch64
             target: aarch64-unknown-linux-gnu
-          - os: macos-latest
+          - os: macos-15
             arch: aarch64
             target: aarch64-apple-darwin
 
@@ -87,7 +91,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -98,7 +102,7 @@ jobs:
 
       # Cache dependencies to speed up builds
       - name: Cache cargo registry
-        uses: actions/cache@v3
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -115,7 +119,7 @@ jobs:
 
       # Run Clippy for the native architectures
       - name: Run Clippy (native)
-        if: matrix.os == 'ubuntu-latest' && matrix.arch == 'x86_64' || matrix.os == 'macos-latest' || matrix.os == 'windows-latest'
+        if: matrix.os == 'ubuntu-latest' && matrix.arch == 'x86_64' || matrix.os == 'macos-15' || matrix.os == 'windows-latest'
         run: cargo clippy --target ${{ matrix.target }}
 
       # Run Clippy for Linux cross-compilation
@@ -125,13 +129,13 @@ jobs:
 
       # Native builds and tests (default and type-state)
       - name: Build and Test (native - default)
-        if: matrix.os == 'ubuntu-latest' && matrix.arch == 'x86_64' || matrix.os == 'macos-latest' || matrix.os == 'windows-latest'
+        if: matrix.os == 'ubuntu-latest' && matrix.arch == 'x86_64' || matrix.os == 'macos-15' || matrix.os == 'windows-latest'
         run: |
           cargo build --verbose --target ${{ matrix.target }}
           cargo test --verbose --target ${{ matrix.target }}
 
       - name: Build and Test (native - type-state)
-        if: matrix.os == 'ubuntu-latest' && matrix.arch == 'x86_64' || matrix.os == 'macos-latest' || matrix.os == 'windows-latest'
+        if: matrix.os == 'ubuntu-latest' && matrix.arch == 'x86_64' || matrix.os == 'macos-15' || matrix.os == 'windows-latest'
         run: |
           cargo build --verbose --no-default-features --features type-state --target ${{ matrix.target }}
           cargo test --verbose --no-default-features --features type-state --target ${{ matrix.target }}
@@ -160,7 +164,7 @@ jobs:
 
       # macOS aarch64 cross-compilation
       - name: Build and Test (macOS aarch64)
-        if: matrix.os == 'macos-latest' && matrix.arch == 'aarch64'
+        if: matrix.os == 'macos-15' && matrix.arch == 'aarch64'
         run: |
           cargo build --verbose --target ${{ matrix.target }}
           cargo test --verbose --target ${{ matrix.target }}
@@ -180,7 +184,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@master
@@ -211,7 +215,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ssh-key: ${{ secrets.DEPLOY_KEY }}
           fetch-depth: 0  # Ensure we fetch all history
