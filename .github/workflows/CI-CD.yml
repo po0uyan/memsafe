@@ -193,7 +193,10 @@ jobs:
           components: miri, rust-src
 
       - name: Run Miri (default)
-        run: cargo miri test --test miri --test secret --test gaurd --test readme
+        run: cargo miri test --test miri --test secret --test secret_bytes --test gaurd --test readme
+
+      - name: Run Miri (secret_bytes unit tests)
+        run: cargo miri test --lib secret_bytes
 
       - name: Run Miri (type-state)
         run: cargo miri test --no-default-features --features type-state --test miri --test type_state

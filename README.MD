@@ -135,6 +135,40 @@ behind when a `Vec` or `String` grew. If that matters, use `new_with`.
 
 `TryFrom<&str>` also works, but it can't zero a borrow; that's up to you.
 
+### When refusing to run isn't an option
+
+`Secret<N>` is strict: if the OS won't lock the page, you get an error instead of a secret. A
+password agent or a daemon in a container with a 64 KiB lock limit often can't stop there.
+`SecretBytes` asks for the same protections, keeps working if the OS refuses, and tells you:
+
+```rust
+use memsafe::SecretPool;
+
+// At startup: lock room for 64 secrets of up to 128 bytes, 8 KiB in total.
+let pool = SecretPool::reserve(64, 128);
+if let Some(err) = pool.protection_error() {
+    eprintln!("secrets will have less protection: {err}");
+}
+
+// Later: storing always succeeds, and wipes the original.
+let key = pool.store(b"my-api-key".to_vec());
+let shared = key.clone(); // same bytes, not a copy; can go to another thread
+assert_eq!(shared.expose(), b"my-api-key");
+```
+
+| | `Secret<N>` | `SecretBytes` |
+|---|---|---|
+| The OS refuses a protection | construction fails | works, and reports it |
+| Between uses | sealed on Unix | **readable** by your own process |
+| Reading | `&mut self`, two syscalls, can fail | `&self`, free, can't fail |
+| Failed re-seal | aborts the process | nothing to re-seal |
+| Sharing | one owner | `Clone` and `Sync` |
+| Length | fixed `N` | remembered for you |
+
+`SecretBytes::new` gives one secret a page of its own; a `SecretPool` packs many into one
+region. On Linux, secrets are zeroed in forked children, so if your daemon forks at startup,
+reserve the pool after the fork.
+
 ### Protected memory for other types
 
 `MemSafe<T>` is the building block underneath: a locked, sealed region holding any `T`, with
