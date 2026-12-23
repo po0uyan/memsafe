@@ -55,7 +55,11 @@ impl<T> MemSafe<T> {
     ///
     /// # Errors
     ///
-    /// Returns a `MemoryError` if memory protection could not be initialized.
+    /// Fails closed: if a protection step fails, no `MemSafe` is returned and
+    /// [`MemoryError::operation`] names the step. A failure before the copy
+    /// drops `value` unwiped; [`Secret::from_bytes`](crate::Secret::from_bytes)
+    /// returns it instead.
+    ///
     /// Returns a `MemoryError` of kind [`std::io::ErrorKind::InvalidInput`]
     /// if `T` is zero-sized, or if `align_of::<T>()` exceeds the alignment
     /// of a protected page (the page size on Unix, the allocation

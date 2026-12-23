@@ -57,6 +57,11 @@ pub fn madvice<T>(_ptr: *mut T, _len: usize, _advice: i32) -> Result<(), MemoryE
     Ok(())
 }
 
+#[cfg(target_os = "freebsd")]
+pub fn minherit<T>(_ptr: *mut T, _len: usize, _inherit: i32) -> Result<(), MemoryError> {
+    Ok(())
+}
+
 /// Releases the page, after checking it was wiped.
 ///
 /// The crate must zero every page before handing it back. The real `munmap`

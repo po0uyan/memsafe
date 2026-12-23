@@ -26,6 +26,15 @@ winapi = { version = "0.3", features = ["memoryapi", "sysinfoapi", "winnt"] }
 
 [dependencies]
 
+# Test-only flags (never in a normal build):
+# - memsafe_dirty_pages: new pages arrive full of junk.
+# - memsafe_fault_injection: tests can make any protection step fail.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    "cfg(memsafe_dirty_pages)",
+    "cfg(memsafe_fault_injection)",
+] }
+
 [dev-dependencies]
 criterion = "0.5"
 
