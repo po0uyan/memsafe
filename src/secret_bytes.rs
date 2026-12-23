@@ -12,7 +12,7 @@ use crate::{
     ptr_ops::secure_zero,
 };
 
-/// Zeroed memory, protected as far as the OS allowed.
+/// Memory protected as far as the OS allowed.
 ///
 /// A region never wipes itself: every secret stored in it wipes its own bytes
 /// before letting go of the region.
@@ -40,6 +40,14 @@ impl Region {
     /// Map `len` bytes and apply every protection the OS grants. Fails only if
     /// the mapping itself does.
     fn map(len: usize) -> Result<Self, MemoryError> {
+        // The most a slice or a pointer offset may span. A 32-bit process can
+        // map more than that.
+        if len > isize::MAX as usize {
+            return Err(MemoryError::from(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a region cannot be larger than isize::MAX bytes",
+            )));
+        }
         let ptr: *mut u8 = mem_alloc(len)?;
         let ptr = NonNull::new(ptr)
             .ok_or_else(|| MemoryError::from(std::io::Error::other("mapped the null page")))?;
@@ -125,8 +133,12 @@ impl Drop for Region {
 /// Use `SecretBytes` when refusing to run is not an option.
 ///
 /// The bytes are wiped when the last clone is dropped. On Linux they are also
-/// left out of core dumps, and zeroed in forked children: **a program that
-/// daemonizes by forking must create its secrets after the fork.**
+/// left out of core dumps.
+///
+/// **A program that forks to become a daemon must create its secrets and pools
+/// after the fork.** A child process does not inherit the lock, although
+/// [`is_locked`](Self::is_locked) still says `true` there. On Linux the child
+/// sees zeros instead of the secret; on other Unixes it gets a copy.
 ///
 /// # Examples
 ///
@@ -203,8 +215,9 @@ impl SecretBytes {
     /// Move `source` into protected memory and wipe the original.
     ///
     /// Only the bytes exposed by [`AsMut::as_mut`] are wiped: not the spare
-    /// capacity of a `Vec` or `String`, nor copies left behind when it grew.
-    /// [`SecretBytes::new_with`] avoids both.
+    /// capacity of a `Vec`, nor copies left behind when it grew.
+    /// [`SecretBytes::new_with`] avoids both. An array is `Copy`, so pass
+    /// `&mut array`: passing it by value wipes only the copy.
     pub fn new<T: AsMut<[u8]>>(mut source: T) -> Self {
         // `AsMut` is safe, so a later call may return a different slice.
         // Measure, copy, and wipe this one borrow.
@@ -216,21 +229,39 @@ impl SecretBytes {
     /// memory, so it never exists anywhere else. The buffer starts zeroed.
     ///
     /// If `init` panics, whatever it wrote is wiped.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `len` is more than `isize::MAX`, and aborts if memory runs
+    /// out, like `Vec`. Limit a length that comes from outside the program.
     pub fn new_with<F: FnOnce(&mut [u8])>(len: usize, init: F) -> Self {
         // An empty mapping is an error, so even an empty secret takes a byte.
         let size = len.max(1);
         let region = Region::map(size).unwrap_or_else(|err| Region::heap(size, err));
-        Self::build(region.ptr, len, Home::Own(region), init)
+        // SAFETY: `region` spans at least `len` bytes and is used only here.
+        unsafe { Self::build(region.ptr, len, Home::Own(region), init) }
     }
 
-    /// `ptr` must be valid for `len` zeroed bytes that nothing else uses, for
-    /// as long as `home` lives.
-    fn build<F: FnOnce(&mut [u8])>(ptr: NonNull<u8>, len: usize, home: Home, init: F) -> Self {
+    /// # Safety
+    ///
+    /// `ptr` must be valid for `len` bytes that nothing else uses, for as long
+    /// as `home` lives.
+    unsafe fn build<F: FnOnce(&mut [u8])>(
+        ptr: NonNull<u8>,
+        len: usize,
+        home: Home,
+        init: F,
+    ) -> Self {
         // Built before `init` runs, so a panic in it wipes and frees the bytes.
         let inner = Inner { ptr, len, home };
         // SAFETY: the caller gives `inner` sole use of these bytes, and it has
         // not been shared yet.
-        init(unsafe { std::slice::from_raw_parts_mut(ptr.as_ptr(), len) });
+        let buf = unsafe {
+            // Not every kernel can be trusted to hand out zeroed pages.
+            ptr.write_bytes(0, len);
+            std::slice::from_raw_parts_mut(ptr.as_ptr(), len)
+        };
+        init(buf);
         Self(Arc::new(inner))
     }
 
@@ -255,13 +286,15 @@ impl SecretBytes {
         self.0.len == 0
     }
 
-    /// Whether the secret is locked in RAM, and so kept out of swap.
+    /// Whether the secret was locked in RAM, and so kept out of swap, when its
+    /// memory was reserved. Not valid in a forked child.
     pub fn is_locked(&self) -> bool {
         self.0.region().is_some_and(Region::is_locked)
     }
 
-    /// The first protection the OS refused for this secret, or `None` if all
-    /// of them are in place.
+    /// The first protection the OS refused for this secret, or `None` if it
+    /// granted everything memsafe asks for on this platform. Not valid in a
+    /// forked child.
     ///
     /// Can be `Some` for a locked secret, when only a Linux extra (core-dump
     /// exclusion or fork wiping) was refused.
@@ -280,11 +313,13 @@ fn move_bytes(source: &mut [u8], dest: &mut [u8]) {
 /// The OS limits how much memory a process may lock, sometimes to 64 KiB, and
 /// a secret in a page of its own uses up 4 or 16 KiB of that. A pool packs
 /// secrets side by side. It also asks for the lock once, when it is created:
-/// reserve it at startup and storing a secret later cannot be refused.
+/// reserve it at startup, and a secret stored in a slot later cannot be refused
+/// the lock.
 ///
-/// Storing always succeeds. A secret that is longer than a slot, or that
-/// arrives when every slot is taken, gets a page of its own, exactly like
-/// [`SecretBytes::new`]. Dropping a secret wipes its slot and frees it for the
+/// A secret that is longer than a slot, or that arrives when every slot is
+/// taken, gets a page of its own, exactly like [`SecretBytes::new`]. That page
+/// can be refused the lock even if the pool is locked, so check the secret's
+/// own [`SecretBytes::protection_error`]. Dropping a secret wipes its slot and frees it for the
 /// next one. The region itself lives until the pool and all its secrets are
 /// gone. Clones of a pool are the same pool.
 ///
@@ -307,13 +342,14 @@ fn move_bytes(source: &mut [u8], dest: &mut [u8]) {
 pub struct SecretPool(Arc<PoolInner>);
 
 struct PoolInner {
-    /// The error if the OS had no pages to give. Such a pool has no slots.
+    /// The error if the OS had no pages to give. Such a pool hands out no
+    /// slots.
     region: Result<Region, MemoryError>,
     slot_len: usize,
     slots: Mutex<Slots>,
 }
 
-/// Which slots are free. All the bytes of a free slot are zero.
+/// Which slots are free. A slot is wiped before it is freed.
 struct Slots {
     count: usize,
     /// Slots from this one up have never been used.
@@ -345,13 +381,13 @@ impl PoolInner {
 impl SecretPool {
     /// Reserve and lock room for `slots` secrets of up to `slot_len` bytes.
     ///
-    /// Never fails. If the OS refuses the lock, secrets are still packed into
+    /// If the OS refuses the lock, secrets are still packed into
     /// the pool, unlocked, and each reports it.
     pub fn reserve(slots: usize, slot_len: usize) -> Self {
-        // An overflowing size saturates to one the OS always refuses.
+        // An overflowing size saturates to one `Region::map` refuses.
         let region = Region::map(slots.saturating_mul(slot_len).max(1));
         let slots = Slots {
-            count: if region.is_ok() { slots } else { 0 },
+            count: slots,
             unused: 0,
             freed: Vec::new(),
         };
@@ -369,11 +405,13 @@ impl SecretPool {
         self.store_with(source.len(), |buf| move_bytes(source, buf))
     }
 
-    /// Have `init` write a secret of `len` bytes straight into the pool. See
-    /// [`SecretBytes::new_with`].
+    /// Have `init` write a secret of `len` bytes straight into the pool. Works,
+    /// and panics, like [`SecretBytes::new_with`].
     pub fn store_with<F: FnOnce(&mut [u8])>(&self, len: usize, init: F) -> SecretBytes {
         match self.take_slot(len) {
-            Some((ptr, home)) => SecretBytes::build(ptr, len, home, init),
+            // SAFETY: `take_slot` gives us sole use of a slot of at least
+            // `len` bytes, until `home` is dropped.
+            Some((ptr, home)) => unsafe { SecretBytes::build(ptr, len, home, init) },
             None => SecretBytes::new_with(len, init),
         }
     }
@@ -391,13 +429,14 @@ impl SecretPool {
         Some((ptr, Home::Slot { pool, index }))
     }
 
-    /// Whether the pool is locked in RAM, and so kept out of swap.
+    /// Whether the pool was locked in RAM, and so kept out of swap, when it was
+    /// reserved. Not valid in a forked child.
     pub fn is_locked(&self) -> bool {
         self.0.region.as_ref().is_ok_and(Region::is_locked)
     }
 
-    /// The first protection the OS refused for the pool, or `None` if all of
-    /// them are in place. See [`SecretBytes::protection_error`].
+    /// The first protection the OS refused for the pool, or `None` if it granted
+    /// everything memsafe asks for on this platform. See [`SecretBytes::protection_error`].
     pub fn protection_error(&self) -> Option<&MemoryError> {
         match &self.0.region {
             Ok(region) => region.refusal.as_ref(),
@@ -416,10 +455,12 @@ mod tests {
     fn heap_fallback_holds_the_secret_and_reports_why() {
         let refusal = MemoryError::from(std::io::Error::other("no pages"));
         let region = Region::heap(4, refusal);
-        let secret = SecretBytes::build(region.ptr, 4, Home::Own(region), |buf| {
+        let init = |buf: &mut [u8]| {
             assert_eq!(buf, [0; 4], "the buffer must start zeroed");
             buf.copy_from_slice(b"heap");
-        });
+        };
+        // SAFETY: the region is 4 bytes long and used only here.
+        let secret = unsafe { SecretBytes::build(region.ptr, 4, Home::Own(region), init) };
         assert_eq!(secret.expose(), b"heap");
         assert!(!secret.is_locked());
         let err = secret.protection_error().expect("the refusal is reported");

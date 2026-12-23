@@ -69,9 +69,11 @@ fn what_does_not_fit_the_pool_gets_its_own_memory() {
 
 #[test]
 fn a_pool_nobody_could_map_still_stores() {
-    // Miri's stand-in for `mmap` panics on a size this large.
-    if !cfg!(miri) {
-        let pool = SecretPool::reserve(usize::MAX, 2);
+    // The first size overflows, to zero if it wrapped. The second is one byte
+    // more than a slice may span, which a 32-bit process could still map.
+    const HALF: usize = 1 << (usize::BITS - 1);
+    for (slots, slot_len) in [(HALF, 2), (HALF, 1)] {
+        let pool = SecretPool::reserve(slots, slot_len);
         assert!(!pool.is_locked());
         assert!(pool.protection_error().is_some());
         assert_eq!(pool.store([9; 2]).expose(), [9; 2]);
@@ -148,6 +150,9 @@ mod os {
     #[test]
     fn a_refused_lock_does_not_refuse_the_secret() {
         const CHILD: &str = "MEMSAFE_NO_LOCK_CHILD";
+        // Proves the child ran this test: a filter that matches nothing exits
+        // with 0.
+        const DONE: i32 = 42;
         if emulated_kernel() {
             eprintln!("skipping: qemu does not enforce the locked-memory limit");
             return;
@@ -159,7 +164,7 @@ mod os {
                 .env(CHILD, "1")
                 .status()
                 .unwrap();
-            assert!(status.success(), "child failed: {status}");
+            assert_eq!(status.code(), Some(DONE), "child failed: {status}");
             return;
         }
 
@@ -178,7 +183,7 @@ mod os {
         );
         if unsafe { libc::geteuid() } == 0 {
             eprintln!("skipping: root may lock memory whatever the limit");
-            return;
+            std::process::exit(DONE);
         }
 
         let single = SecretBytes::new(*b"single");
@@ -198,6 +203,7 @@ mod os {
         assert!(secret.protection_error().is_none());
         assert_eq!(secret.expose(), b"early");
         eprintln!("checked: locks refused, secrets kept");
+        std::process::exit(DONE);
     }
 
     /// Ask the kernel, not the crate: `is_locked` must match what
@@ -210,12 +216,17 @@ mod os {
             return;
         }
         let pool = SecretPool::reserve(4, 32);
-        for secret in [SecretBytes::new([1; 32]), pool.store([2; 32])] {
+        let long = SecretBytes::new([3; 20_000]);
+        for secret in [SecretBytes::new([1; 32]), pool.store([2; 32]), long] {
             assert!(secret.is_locked(), "{:?}", secret.protection_error());
             assert!(secret.protection_error().is_none());
-            let flags = vm_flags(secret.expose().as_ptr() as usize);
-            for flag in ["lo", "dd", "wf"] {
-                assert!(flags.iter().any(|f| f == flag), "no `{flag}` in {flags:?}");
+            // The last byte too: every page must be covered, not only the first.
+            let bytes = secret.expose().as_ptr_range();
+            for addr in [bytes.start as usize, bytes.end as usize - 1] {
+                let flags = vm_flags(addr);
+                for flag in ["lo", "dd", "wf"] {
+                    assert!(flags.iter().any(|f| f == flag), "no `{flag}` in {flags:?}");
+                }
             }
         }
     }
