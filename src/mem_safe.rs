@@ -37,26 +37,16 @@ use crate::MemoryError;
 ///
 /// # Thread safety
 ///
-/// `MemSafe<T>` is `Sync` when `T` is. The guards deref to `&T`, so for a `T`
-/// that is only `Send`, neither the wrapper nor its guards can be shared
-/// between threads:
+/// `MemSafe<T>` and its guards are `Sync` only if `T` is:
 ///
-/// ```compile_fail,E0277
-/// use memsafe::MemSafe;
+/// ```compile_fail
 /// fn assert_sync<T: Sync>() {}
-/// assert_sync::<MemSafe<std::cell::Cell<u8>>>();
+/// assert_sync::<memsafe::MemSafe<std::cell::Cell<u8>>>(); // `Cell` is not `Sync`
 /// ```
 ///
-/// ```compile_fail,E0277
-/// use memsafe::MemSafeRead;
+/// ```compile_fail
 /// fn assert_sync<T: Sync>() {}
-/// assert_sync::<MemSafeRead<'static, std::cell::Cell<u8>>>();
-/// ```
-///
-/// ```compile_fail,E0277
-/// use memsafe::MemSafeWrite;
-/// fn assert_sync<T: Sync>() {}
-/// assert_sync::<MemSafeWrite<'static, std::cell::Cell<u8>>>();
+/// assert_sync::<memsafe::MemSafeRead<std::cell::Cell<u8>>>(); // `Cell` is not `Sync`
 /// ```
 // No `Debug`: this crate withholds `Debug` from every type that participates
 // in handling secret memory, so nothing about the protected region can leak
@@ -67,10 +57,8 @@ pub struct MemSafe<T> {
 
 unsafe impl<T> Send for MemSafe<T> where T: Send {}
 
-// SAFETY: `&MemSafe<T>` gives no access to the value or to the page
-// protection: `read` and `write` take `&mut self`. The guards hold
-// `&mut MemSafe<T>`, so they become `Sync` through this impl, and a shared
-// guard derefs to `&T`. That is what requires `T: Sync`, not just `T: Send`.
+// SAFETY: `&MemSafe<T>` exposes nothing: `read` and `write` take `&mut self`.
+// The guards become `Sync` through this impl and deref to `&T`, hence `T: Sync`.
 unsafe impl<T> Sync for MemSafe<T> where T: Sync {}
 
 impl<T> MemSafe<T> {

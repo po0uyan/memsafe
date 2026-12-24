@@ -265,8 +265,7 @@ fn secret_and_mem_safe_are_send_and_sync() {
 
 #[test]
 fn future_borrowing_a_secret_holder_is_send() {
-    // `&self` held across an `.await` is `Send` only if `Self: Sync`, and
-    // multi-threaded executors require `Send` futures.
+    // Holding `&self` across an `.await` needs `Self: Sync`.
     struct Session {
         id: u32,
         _pin: Secret<32>,
