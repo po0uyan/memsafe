@@ -7,7 +7,7 @@
 //! back, that the trailing region is OS-zeroed, and that the source-returning
 //! error contract holds.
 
-use memsafe::Secret;
+use memsafe::{MemSafe, Secret};
 
 #[test]
 fn new_with_writes_full_buffer() {
@@ -254,6 +254,38 @@ fn secret_is_send_across_threads() {
     });
     let mut secret = handle.join().unwrap();
     assert_eq!(&secret.read().unwrap()[..5], b"moved");
+}
+
+#[test]
+fn secret_and_mem_safe_are_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Secret<32>>();
+    assert_send_sync::<MemSafe<[u8; 32]>>();
+}
+
+#[test]
+fn future_borrowing_a_secret_holder_is_send() {
+    // `&self` held across an `.await` is `Send` only if `Self: Sync`, and
+    // multi-threaded executors require `Send` futures.
+    struct Session {
+        id: u32,
+        _pin: Secret<32>,
+    }
+
+    impl Session {
+        async fn id(&self) -> u32 {
+            std::future::ready(()).await;
+            self.id
+        }
+    }
+
+    fn assert_send<T: Send>(_: &T) {}
+
+    let session = Session {
+        id: 7,
+        _pin: Secret::new_with(|_| {}).unwrap(),
+    };
+    assert_send(&session.id());
 }
 
 #[test]
