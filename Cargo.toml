@@ -18,6 +18,9 @@ readme = "README.MD"
 [features]
 type-state = []
 
+[package.metadata.docs.rs]
+features = ["type-state"]
+
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2" }
 

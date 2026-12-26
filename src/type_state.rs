@@ -10,10 +10,22 @@
 //! unprotected heap, and `Deref` makes it easy to `clone()` an unprotected
 //! copy out without noticing.
 //!
-//! **For secrets, use [`crate::Secret`], which stores every byte inline.**
-//! Use this module for non-secret data that benefits from `mlock` +
-//! `mprotect` semantics, with inline types (`[u8; N]`, integers, plain
-//! structs without heap pointers).
+//! Use this module only with inline types (`[u8; N]`, integers, plain structs
+//! without heap pointers).
+//!
+//! **For secrets, prefer [`crate::Secret`].** It seals the page after every
+//! read, and aborts the process if that fails. If you can't risk the abort,
+//! keep a fixed-size key in the `ReadOnly` state. It is never re-sealed, so
+//! reads can't fail, but any code in the process can read it while you hold it:
+//!
+//! ```
+//! use memsafe::type_state::MemSafe;
+//!
+//! let mut key = MemSafe::new([0_u8; 32]).unwrap().read_write().unwrap();
+//! key.fill(7); // write the key in place
+//! let key = key.read_only().unwrap();
+//! assert_eq!(key[0], 7);
+//! ```
 
 use std::{
     convert::Infallible,
