@@ -159,6 +159,11 @@ let secret = secret.read_only().unwrap();        // read-only
 
 `Secret<N>` doesn't have a type-state version yet.
 
+The read-only state also suits a key that is read often, in a program that can't risk an abort.
+`Secret<N>` reseals the page after every read and aborts the process if that fails. A `[u8; N]`
+left read-only is never resealed: reads take `&self`, make no syscall, and can't fail. It stays
+locked and is wiped on drop, but any code in your process can read it while you hold it.
+
 ## Cost
 
 Creating a secret takes three syscalls, or five on Linux. Every `read()` or `write()` takes two more, to
