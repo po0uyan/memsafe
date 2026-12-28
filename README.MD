@@ -28,6 +28,7 @@ Real projects use memsafe to hold their secrets:
 | [shimpz-cli](https://github.com/TheShimpz/shimpz-cli) | Secrets stored by the CLI |
 | [akasha](https://github.com/delta-me13/akasha) | Unlock passphrase of its secret store |
 | [secret-env](https://github.com/mortezashojaei/secret-env) | Environment variables read straight into a `Secret` |
+| [Aria Softphone](https://github.com/5060-Solutions/aria) | Cached encryption key for desktop call recordings, history and contacts |
 
 See [all dependents](https://github.com/po0uyan/memsafe/network/dependents) and
 [crates.io reverse dependencies](https://crates.io/crates/memsafe/reverse_dependencies).
